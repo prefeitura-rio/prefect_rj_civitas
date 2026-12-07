@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 import os
 
 import re
+import aiohttp
 from google import genai
 from google.oauth2 import service_account
 from google.cloud import bigquery
@@ -91,27 +92,28 @@ def resolve_start_date_task(start_date: str | None, minutes_offset: int) -> str:
     log(f"Resolved start_date dynamically: {resolved}", level="info")
     return resolved
 
-@task
-def get_palver_token_task(
+def get_palver_token(
     palver_email: str,
     palver_password: str,
-    redis_password:  str | None = None
+    redis_password: str | None = None,
+    force_refresh: bool = False,
     ) -> str:
     """Returns a valid auth token, using cache when possible."""
-    try:
-        token_data = get_on_redis(
-            dataset_id="palver",
-            name="api_token",
-            redis_password=redis_password,
-        )
+    if not force_refresh:
+        try:
+            token_data = get_on_redis(
+                dataset_id="palver",
+                name="api_token",
+                redis_password=redis_password,
+            )
 
-        if is_token_valid(token_data):
-            log("Using cached token", level="info")
-            return token_data["token"]
+            if is_token_valid(token_data):
+                log("Using cached token", level="info")
+                return token_data["token"]
 
-        log("Token expired or invalid. Requesting new token...", level="info")
-    except Exception as e:
-        log(f"Error accessing Redis: {e}\nRequesting new token...", level="warning")
+            log("Token expired or invalid. Requesting new token...", level="info")
+        except Exception as e:
+            log(f"Error accessing Redis: {e}\nRequesting new token...", level="warning")
 
     try:
         response = auth(palver_email, palver_password)
@@ -120,13 +122,26 @@ def get_palver_token_task(
         log(f"Error obtaining valid token: {e}", level="error")
         raise
 
+    token = response.json().get("token")
+    if not token:
+        raise ValueError("Palver authentication response did not contain a token")
+
     try:
         update_token_on_redis(response, redis_password=redis_password)
         log("Token updated in Redis", level="info")
     except Exception as e:
         log(f"Failed to update token in Redis: {e}", level="warning")
 
-    return response.json().get("token")
+    return token
+
+
+@task
+def get_palver_token_task(
+    palver_email: str,
+    palver_password: str,
+    redis_password: str | None = None,
+) -> str:
+    return get_palver_token(palver_email, palver_password, redis_password)
 
 
 @task(retries=5, retry_delay_seconds=30)
@@ -141,8 +156,7 @@ def fetch_messages_task(
     """
     Task that fetches messages from the Palver API.
 
-    Reads `PALVER_BASE_URL`, `PALVER_TOKEN`
-    from environment variables.
+    Renews the token once when the API returns HTTP 401 or 403.
     """
     host = getenv_or_action("PALVER_BASE_URL", action="raise")
 
@@ -165,17 +179,30 @@ def fetch_messages_task(
             end_date = datetime.now(tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     log(f"Fetching data from {source}\nStart Date: {start_date}\nEnd date: {end_date}", level="info")
-    data = asyncio.run(
-        get_data(
+    def fetch(token: str) -> List[Dict[str, Any]]:
+        return asyncio.run(get_data(
             host=host,
-            token=palver_token,
+            token=token,
             source=source,
             start_date=start_date,
             end_date=end_date,
             query=query,
             docs_per_page=docs_per_page
+        ))
+
+    try:
+        data = fetch(palver_token)
+    except aiohttp.ClientResponseError as error:
+        if error.status not in (401, 403):
+            raise
+        log(f"Palver returned {error.status}; requesting a new token and retrying.", level="warning")
+        token = get_palver_token(
+            palver_email=getenv_or_action("PALVER_USERNAME", action="raise"),
+            palver_password=getenv_or_action("PALVER_PASSWORD", action="raise"),
+            redis_password=getenv_or_action("REDIS_PASSWORD", action="raise"),
+            force_refresh=True,
         )
-    )
+        data = fetch(token)
 
     log(f"Data from {source} fetched successfully.", level="info")
     return data

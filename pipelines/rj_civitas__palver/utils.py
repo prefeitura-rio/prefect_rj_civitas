@@ -215,6 +215,8 @@ async def get_data(
                             return data["data"]
 
                     except Exception as e:
+                        if isinstance(e, aiohttp.ClientResponseError) and e.status in (401, 403):
+                            raise
                         if attempt == retries - 1:
                             log(
                                 f"Failed to fetch page {page} after {retries} attempts: {e}",
@@ -234,6 +236,10 @@ async def get_data(
         )
 
         results = await asyncio.gather(*tasks, return_exceptions=True)
+
+        for result in results:
+            if isinstance(result, aiohttp.ClientError) and getattr(result, "status", None) in (401, 403):
+                raise result
 
         failed_pages: list[tuple[int, str]] = []
         successful_pages = 0
