@@ -123,6 +123,49 @@ def is_token_valid(token_data: Optional[Dict[str, Any]]) -> bool:
         raise Exception(f"Error parsing expiration date: {e}")
 
 
+def get_palver_token(
+    palver_email: str,
+    palver_password: str,
+    redis_password: str | None = None,
+    force_refresh: bool = False,
+    ) -> str:
+    """Returns a valid auth token, using cache when possible."""
+    if not force_refresh:
+        try:
+            token_data = get_on_redis(
+                dataset_id="palver",
+                name="api_token",
+                redis_password=redis_password,
+            )
+
+            if is_token_valid(token_data):
+                log("Using cached token", level="info")
+                return token_data["token"]
+
+            log("Token expired or invalid. Requesting new token...", level="info")
+        except Exception as e:
+            log(f"Error accessing Redis: {e}\nRequesting new token...", level="warning")
+
+    try:
+        response = auth(palver_email, palver_password)
+        log("Token obtained successfully", level="info")
+    except Exception as e:
+        log(f"Error obtaining valid token: {e}", level="error")
+        raise
+
+    token = response.json().get("token")
+    if not token:
+        raise ValueError("Palver authentication response did not contain a token")
+
+    try:
+        update_token_on_redis(response, redis_password=redis_password)
+        log("Token updated in Redis", level="info")
+    except Exception as e:
+        log(f"Failed to update token in Redis: {e}", level="warning")
+
+    return token
+
+
 def auth(email: str, password: str) -> requests.Response:
     """Authenticates against the Fogo Cruzado API."""
     host = getenv_or_action("PALVER_BASE_URL", action="raise")
@@ -215,12 +258,14 @@ async def get_data(
                             return data["data"]
 
                     except Exception as e:
+                        if isinstance(e, aiohttp.ClientResponseError) and e.status in (401, 403):
+                            raise
                         if attempt == retries - 1:
                             log(
                                 f"Failed to fetch page {page} after {retries} attempts: {e}",
                                 level="error",
                             )
-                            return []
+                            raise
                         log(
                             f"Error on page {page}, attempt {attempt + 1}: {e}",
                             level="warning",
@@ -234,6 +279,10 @@ async def get_data(
         )
 
         results = await asyncio.gather(*tasks, return_exceptions=True)
+
+        for result in results:
+            if isinstance(result, aiohttp.ClientError) and getattr(result, "status", None) in (401, 403):
+                raise result
 
         failed_pages: list[tuple[int, str]] = []
         successful_pages = 0
@@ -264,7 +313,7 @@ async def llm_extract_single_text(
         model: str,
         source: Literal["whatsapp", "news", "press", "radio.medias", "television", "twitter"],
         text: str,
-        doc: Dict[str, Any]) -> Optional[LLMGeoSchema]:
+        doc: Dict[str, Any]) -> Dict[str, Any]:
     """Função assíncrona que analisa a relevância do texto e extrai suas informações geográficas"""
     text_type = "o post de rede social" if source in ("whatsapp", "twitter") else "a notícia"
     prompt = f"Analise {text_type} sobre segurança pública abaixo. Extraia as informações geográficas exigidas estritamente de acordo com o esquema JSON fornecido.\n\nTexto:\n{text}"
@@ -274,13 +323,14 @@ async def llm_extract_single_text(
         response_schema=LLMGeoSchema.model_json_schema(),
         temperature=0.1
     )
-    async with semaphore:
+    for attempt in range(4):
         try:
-            response = await client.aio.models.generate_content(
-                model=model,
-                contents=prompt,
-                config=config,
-            )
+            async with semaphore:
+                response = await client.aio.models.generate_content(
+                    model=model,
+                    contents=prompt,
+                    config=config,
+                )
             result = LLMGeoSchema.model_validate_json(response.text)
             if result:
                 doc["is_relevant"] = result.is_relevant
@@ -288,8 +338,12 @@ async def llm_extract_single_text(
                 doc["main_location"] = result.main_location
             return doc
         except Exception as e:
-            log(f"Error while proccessing text: {e}")
-            return doc
+            if attempt == 3:
+                log(f"Gemini failed after 3 retries: {e}", level="error")
+                raise
+            delay = 2 ** attempt
+            log(f"Gemini attempt {attempt + 1} failed: {e}. Retrying in {delay}s.", level="warning")
+            await asyncio.sleep(delay)
 
 
 

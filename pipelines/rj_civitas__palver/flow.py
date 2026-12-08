@@ -73,7 +73,6 @@ def rj_civitas__palver(
     palver_email = getenv_or_action("PALVER_USERNAME", action="raise")
     palver_password = getenv_or_action("PALVER_PASSWORD", action="raise")
     redis_password = getenv_or_action("REDIS_PASSWORD", action="raise")
-    palver_token = get_palver_token_task(palver_email=palver_email, palver_password=palver_password, redis_password=redis_password)
 
     google_maps_api_key = environ["GOOGLE_MAPS_API_KEY"]
 
@@ -89,6 +88,8 @@ def rj_civitas__palver(
     for source in sources:
         table_id = f"palver_{source.replace('.', '_')}_messages"
 
+        fetch_start_date = resolved_start_date
+
         if incremental:
             incremental_date = resolve_incremental_date_task(
                 project_id=project_id,
@@ -96,10 +97,11 @@ def rj_civitas__palver(
                 table_id=table_id
             )
             if incremental_date:
-                resolved_start_date = incremental_date
+                fetch_start_date = incremental_date
 
+        palver_token = get_palver_token_task(palver_email=palver_email, palver_password=palver_password, redis_password=redis_password)
         data = fetch_messages_task(
-            start_date=resolved_start_date,
+            start_date=fetch_start_date,
             end_date=end_date,
             docs_per_page=docs_per_page,
             source=source,
