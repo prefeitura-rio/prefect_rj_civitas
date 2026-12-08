@@ -142,7 +142,7 @@ def get_isp_geojson_data_from_mp(type: str, name_field: str, base_url: str):
     attempts = 5
     for attempt in range(attempts):
         try:
-            response = requests.get(base_url, params=params, timeout=15)
+            response = requests.get(base_url, params=params, timeout=(60, 120))
             response.raise_for_status()
             dados_geojson = response.json()
             dados_formatados = format_isp_data(type, name_field, dados_geojson)
