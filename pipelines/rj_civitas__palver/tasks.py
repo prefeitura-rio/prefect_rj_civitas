@@ -21,10 +21,7 @@ from prefect_rj_civitas import (
     save_data_in_bq_table
 )
 from pipelines.rj_civitas__palver.utils import (
-    is_token_valid,
-    get_on_redis,
-    auth,
-    update_token_on_redis,
+    get_palver_token,
     get_data,
     get_geolocation,
     llm_extract_relevance_and_locations_from_text
@@ -91,49 +88,6 @@ def resolve_start_date_task(start_date: str | None, minutes_offset: int) -> str:
     resolved = (datetime.now(tz=UTC) - timedelta(minutes=minutes_offset)).strftime("%Y-%m-%dT%H:%M:%SZ")
     log(f"Resolved start_date dynamically: {resolved}", level="info")
     return resolved
-
-def get_palver_token(
-    palver_email: str,
-    palver_password: str,
-    redis_password: str | None = None,
-    force_refresh: bool = False,
-    ) -> str:
-    """Returns a valid auth token, using cache when possible."""
-    if not force_refresh:
-        try:
-            token_data = get_on_redis(
-                dataset_id="palver",
-                name="api_token",
-                redis_password=redis_password,
-            )
-
-            if is_token_valid(token_data):
-                log("Using cached token", level="info")
-                return token_data["token"]
-
-            log("Token expired or invalid. Requesting new token...", level="info")
-        except Exception as e:
-            log(f"Error accessing Redis: {e}\nRequesting new token...", level="warning")
-
-    try:
-        response = auth(palver_email, palver_password)
-        log("Token obtained successfully", level="info")
-    except Exception as e:
-        log(f"Error obtaining valid token: {e}", level="error")
-        raise
-
-    token = response.json().get("token")
-    if not token:
-        raise ValueError("Palver authentication response did not contain a token")
-
-    try:
-        update_token_on_redis(response, redis_password=redis_password)
-        log("Token updated in Redis", level="info")
-    except Exception as e:
-        log(f"Failed to update token in Redis: {e}", level="warning")
-
-    return token
-
 
 @task
 def get_palver_token_task(
