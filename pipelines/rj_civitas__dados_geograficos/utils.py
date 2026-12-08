@@ -42,7 +42,17 @@ def format_isp_data(type: str, name_field: str, data: list[dict]):
     gdf["geometry"] = gdf["geometry"].apply(force_2d)
     gdf["geometry"] = gdf["geometry"].apply(make_valid)
     gdf["geometry"] = gdf["geometry"].simplify(tolerance=0.000001, preserve_topology=True)
-    gdf["geometria"] = gdf.geometry.to_wkt()
+    gdf["geometry"] = gdf["geometry"].apply(make_valid)
+    # Elimina anéis degenerados em uma grade de aproximadamente 0,1 mm.
+    gdf["geometry"] = gdf["geometry"].apply(lambda geom: shapely.set_precision(geom, grid_size=1e-9))
+    gdf["geometry"] = gdf["geometry"].apply(shapely.orient_polygons)
+    gdf["geometria"] = gdf.geometry.to_wkt(rounding_precision=-1)
+
+    for identifier, wkt in zip(gdf[type.lower()], gdf["geometria"]):
+        geometry = shapely.from_wkt(wkt) if wkt else None
+        if geometry is None or geometry.is_empty or not geometry.is_valid:
+            reason = shapely.is_valid_reason(geometry) if geometry is not None else "missing geometry"
+            raise ValueError(f"Geometria inválida para {type} {identifier}: {reason}")
 
     gdf = gdf[[type.lower(), name_field, "geometria"]]
 
