@@ -331,7 +331,14 @@ async def llm_extract_single_text(
                     contents=prompt,
                     config=config,
                 )
-            result = LLMGeoSchema.model_validate_json(response.text)
+            response_text = response.text
+            if response_text is None:
+                message = f"Gemini returned no text for {source} document {doc.get('id')}"
+                if attempt == 3:
+                    log(f"{message} after 3 retries. Keeping document without enrichment.", level="warning")
+                    return doc
+                raise ValueError(message)
+            result = LLMGeoSchema.model_validate_json(response_text)
             if result:
                 doc["is_relevant"] = result.is_relevant
                 doc["locations"] = result.locations
